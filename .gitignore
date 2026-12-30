@@ -7,5 +7,7 @@ __pycache__/
 /lib/
 /include/
 /pyvenv.cfg
-saved_models/
+/saved_models/
 resultados_evaluacion/
+data/
+free_energy.txt
