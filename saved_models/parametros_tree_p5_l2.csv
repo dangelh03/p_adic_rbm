@@ -1,0 +1,6 @@
+modelo,rad_supp,pesos_libres,sesgos,total
+PRBM,1,5,1250,1255
+PRBM,2,25,1250,1275
+PRBM,3,125,1250,1375
+PRBM,4,625,1250,1875
+RBM_densa,,390625,1250,391875
