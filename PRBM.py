@@ -14,10 +14,12 @@ from sklearn.utils.extmath import safe_sparse_dot
 from sklearn.utils import check_random_state
 from sklearn.utils import gen_even_slices
 from sklearn.utils.validation import check_is_fitted
-from sklearn.utils.extmath import log_logistic
+from scipy.special import log_expit as log_logistic #log logistic
 from numpy import linalg as LA
 import os
 import math
+
+from sklearn.utils.validation import validate_data #compatibilidad
 
 
 class Padic_BernoulliRBM(BaseEstimator):
@@ -133,6 +135,19 @@ class Padic_BernoulliRBM(BaseEstimator):
         verbose=0,
         random_state=None,
         rad_supp=0,
+        # --- NUEVOS parámetros (no estaban en el original); sus valores por
+        # --- defecto reproducen el comportamiento anterior:
+        save_dir='./saved_models/',   # carpeta de los .csv por época (antes fija en save())
+        results_dir='./results/',     # carpeta de updates.txt / free_energy.txt (antes fija)
+        save_every=1,                 # guardar cada `save_every` épocas; 0 = no guardar por época
+        # --- NUEVOS (parada temprana). Con None se toman de `args` (option.py: --early_stopping,
+        # --- --es_patience, --es_window, --es_min_delta, --es_tol_var), así que todos los scripts
+        # --- que entrenan obedecen los mismos flags sin tocar cada llamada al constructor.
+        early_stopping=None,          # True/False; None -> args.early_stopping (False por defecto)
+        es_patience=None,             # épocas seguidas SIN mejora para considerar parar
+        es_window=None,               # nº de últimas épocas sobre las que se mide la varianza
+        es_min_delta=None,            # mejora relativa mínima de la pseudo-verosimilitud
+        es_tol_var=None,              # umbral de la varianza relativa de la ventana
         args,
     ):
         self.n_components = n_components
@@ -147,8 +162,24 @@ class Padic_BernoulliRBM(BaseEstimator):
         self.args = args
         self.energy = []
         self.rad_supp = rad_supp
-        self.G_l = int(math.log(n_components, args.p))
-        self.G_s = int(math.log(h_components, args.p))
+        self.save_dir = save_dir
+        self.results_dir = results_dir
+        self.save_every = save_every
+        # Parada temprana: valor explícito si se pasó; si no, el de `args`; si `args` no lo trae
+        # (option.py antiguo), los valores por defecto de abajo (parada temprana DESACTIVADA).
+        _d = lambda v, nombre, defecto: getattr(args, nombre, defecto) if v is None else v
+        self.early_stopping = _d(early_stopping, 'early_stopping', False)
+        self.es_patience = _d(es_patience, 'es_patience', 50)
+        self.es_window = _d(es_window, 'es_window', 20)
+        self.es_min_delta = _d(es_min_delta, 'es_min_delta', 1e-4)
+        self.es_tol_var = _d(es_tol_var, 'es_tol_var', 1e-6)
+        # ORIGINAL: self.G_l = int(math.log(n_components, args.p))
+        # ORIGINAL: self.G_s = int(math.log(h_components, args.p))
+        # CORRECCIÓN: math.log(3**5, 3) = 4.999999999999999 y int() trunca a 4.
+        # Se redondea al entero más cercano. (G_l y G_s no se usan en el resto
+        # de este archivo, así que el error original era inofensivo.)
+        self.G_l = int(round(math.log(n_components, args.p)))
+        self.G_s = int(round(math.log(h_components, args.p)))
 
     def transform(self, X):
         """Compute the hidden layer activation probabilities, P(h=1|v=X).
@@ -165,7 +196,7 @@ class Padic_BernoulliRBM(BaseEstimator):
         """
     #     check_is_fitted(self)
 
-    #     X = self._validate_data(
+    #     X = validate_data(self, 
     #         X, accept_sparse="csr", reset=False, dtype=(np.float64, np.float32)
     #     )
         return self._mean_hiddens(X)
@@ -240,7 +271,7 @@ class Padic_BernoulliRBM(BaseEstimator):
 
         p = []
         for t in range(n_comp):
-            w_t = self.roll(np.flip(self.components_), t)
+            w_t = self.roll(self._w_reflejado(), t)   # CORREGIDO (b): antes np.flip(...) sin el roll de 1
             ext_w_t = np.zeros(h.shape[1])
             for l in range(int(h_comp/n_comp)):
                 ext_w_t[n_comp*l: n_comp*(l+1)] = w_t
@@ -268,8 +299,10 @@ class Padic_BernoulliRBM(BaseEstimator):
         """
 
         # s: array like (n_samples,) 1D
-        s = -safe_sparse_dot(v, self.intercept_visible_) + \
-            0.5*LA.norm(v, axis=1)**2
+        # CORREGIDO (e): se elimina +0.5*||v||^2. El paper omite el término cuadrático para v binario
+        # (v^2 = v se absorbe en a); aquí solo aparecía en la energía libre y no en el muestreo ni en el
+        # gradiente, de modo que la pseudo-verosimilitud medía un modelo distinto del entrenado.
+        s = -safe_sparse_dot(v, self.intercept_visible_)
         a = [safe_sparse_dot(v, self.roll(self.components_, j % v.shape[1])) +
              self.intercept_hidden_[j] for j in range(self.h_components)]
         a = np.array(a)
@@ -350,7 +383,7 @@ class Padic_BernoulliRBM(BaseEstimator):
     #         The fitted model.
     #     """
     #     first_pass = not hasattr(self, "components_")
-    #     X = self._validate_data(
+    #     X = validate_data(self, 
     #         X, accept_sparse="csr", dtype=np.float64, reset=first_pass
     #     )
     #     if not hasattr(self, "random_state_"):
@@ -415,7 +448,9 @@ class Padic_BernoulliRBM(BaseEstimator):
         n_comp = self.n_components
 
         update = []
-        for k in range(p**(self.rad_supp)):
+        soporte = self._soporte()   # CORREGIDO (a): k en la bola p-ádica, no en {0..p^r-1}
+        for k in soporte:
+            k = int(k)
             v_pos_k = self.roll(v_pos, -k, axis=1)
             v_neg_k = self.roll(v_neg, -k, axis=1)
             ext_v_pos_k = np.zeros(h_pos.shape)
@@ -427,8 +462,9 @@ class Padic_BernoulliRBM(BaseEstimator):
             update.append(np.vdot(h_pos, ext_v_pos_k)
                           - np.vdot(h_neg, ext_v_neg_k))
         # print('time spend on update{}'.format(time.time()-start))
-        update = np.array(update)
-        update.resize(self.n_components)
+        update_s = np.array(update)
+        update = np.zeros(self.n_components)
+        update[soporte] = update_s   # fuera del soporte w_k permanece exactamente 0
         # print(update[:10], "update")
         # import matplotlib.pyplot as plt
         # A = update.copy()
@@ -472,7 +508,7 @@ class Padic_BernoulliRBM(BaseEstimator):
         """
         check_is_fitted(self)
 
-        v = self._validate_data(X, accept_sparse="csr", reset=False)
+        v = validate_data(self, X, accept_sparse="csr", reset=False)
         rng = check_random_state(self.random_state)
 
         # Randomly corrupt one feature in each sample in v.
@@ -506,7 +542,7 @@ class Padic_BernoulliRBM(BaseEstimator):
         self : BernoulliRBM
             The fitted model.
         """
-        X = self._validate_data(X, accept_sparse="csr",
+        X = validate_data(self, X, accept_sparse="csr",
                                 dtype=(np.float64, np.float32))
         # """Validate input data and set or check the `n_features_in_` attribute.
         n_samples = X.shape[0]
@@ -528,12 +564,11 @@ class Padic_BernoulliRBM(BaseEstimator):
         -------
         """
         p = self.args.p
-        self.components_ = np.asarray(
-            rng.normal(0, 2.0, (p**(self.rad_supp), )),
-            order="F",
-            dtype=X.dtype,
-        )
-        self.components_.resize(self.n_components)
+        # CORREGIDO (a): los p^rad_supp pesos libres se colocan en la bola p-ádica (misma cantidad y
+        # mismos números aleatorios que antes); el resto de components_ es 0.
+        w_libres = np.asarray(rng.normal(0, getattr(self.args, 'init_std', 2.0), (p**(self.rad_supp), )), dtype=X.dtype)
+        self.components_ = np.zeros(self.n_components, dtype=X.dtype)
+        self.components_[self._soporte()] = w_libres
         # components_ is used to store the weights for w_k
         #random.RandomState.normal(mean=0.0, sd=1.0, output_size=None)
         # np.asarray: Convert the input to an array.  ‘F’ column-major (Fortran-style) memory representation.
@@ -543,12 +578,12 @@ class Padic_BernoulliRBM(BaseEstimator):
         # self.intercept_visible_ = np.zeros(X.shape[1], dtype=X.dtype)
 
         self.intercept_hidden_ = np.asarray(
-            rng.normal(0, 2.0, (self.h_components, )),
+            rng.normal(0, getattr(self.args, 'init_bias_std', 2.0), (self.h_components, )),
             order="F",
             dtype=X.dtype,
         )
         self.intercept_visible_ = np.asarray(
-            rng.normal(0, 2.0, (self.n_components, )),
+            rng.normal(0, getattr(self.args, 'init_bias_std', 2.0), (self.n_components, )),
             order="F",
             dtype=X.dtype,
         )
@@ -606,12 +641,21 @@ class Padic_BernoulliRBM(BaseEstimator):
         # plt.imshow(A)
         # plt.title("Initial")
         # plt.show()
+        self.pl_history = []  # Lista para guardar pseudo-likelihood por iteracion
+        # NUEVO (parada temprana): estado del seguimiento de la mejora
+        mejor_pl = None                  # mejor pseudo-verosimilitud vista hasta ahora
+        sin_mejora = 0                   # épocas consecutivas sin mejora relevante
+        self.parada_temprana_ = False    # se pone en True si el entrenamiento se detuvo antes de n_iter
+        self.n_iter_realizadas_ = 0      # épocas realmente ejecutadas
         for iteration in range(1, self.n_iter + 1):
             begin = time.time()
             for batch_slice in batch_slices:
                 self._fit(X[batch_slice], rng)
-                A = self.components_.copy()
-                A.resize((27, 27))
+                # ORIGINAL: A = self.components_.copy()
+                # ORIGINAL: A.resize((27, 27))
+                # CORRECCIÓN: 27 estaba fijo (solo valía para p=3, l=3) y A no se
+                # usa (los plt.imshow que la usaban están comentados). Se elimina:
+                # además hacía una copia de components_ por cada minibatch.
                 # plt.imshow(A)
                 # plt.title("iteration =")
                 # plt.show()
@@ -624,24 +668,64 @@ class Padic_BernoulliRBM(BaseEstimator):
                 a = np.array(self.updates)
             norm_a = LA.norm(a)
 
-            self.save(iteration, is_best=self.is_best)
+            # ORIGINAL: self.save(iteration, is_best=self.is_best)
+            # CAMBIO: solo guarda si save_every != 0 y toca por época
+            # (save_every=1, el valor por defecto, equivale al original).
+            if self.save_every and iteration % self.save_every == 0:
+                self.save(iteration, is_best=self.is_best)
 
             # if norm_a < 1e-7:
             #     self.is_best = True
             #     self.terminate(norm_a)
             #     break
 
+            # ORIGINAL:  if verbose:
+            #                pl = self.score_samples(X).mean()
+            #                self.pl_history.append(pl)
+            #                print(...)
+            # CAMBIO: la pseudo-verosimilitud se calcula si verbose O early_stopping (la parada
+            # temprana la necesita aunque no se imprima). La impresión sigue dependiendo de verbose.
+            if verbose or self.early_stopping:
+                pl = self.score_samples(X).mean()  # Calculamos una sola vez para no repetir el computo
+                self.pl_history.append(pl)  # Guardamos en la lista para graficar despues
             if verbose:
                 print(
                     "[%s] Iteration %d, pseudo-likelihood = %.2f, time = %.2fs"
                     % (
                         type(self).__name__,
                         iteration,
-                        self.score_samples(X).mean(),
+                        pl,
                         end - begin,
                     )
                 )
                 # begin = end
+
+            self.n_iter_realizadas_ = iteration
+
+            # ---------------- NUEVO: PARADA TEMPRANA ----------------
+            # Se detiene el entrenamiento solo si se cumplen LAS DOS condiciones a la vez:
+            #  (a) no hay mejora: la pseudo-verosimilitud no supera a la mejor vista por más de
+            #      es_min_delta (relativo) durante es_patience épocas seguidas, y
+            #  (b) la varianza de la pseudo-verosimilitud de las últimas es_window épocas es
+            #      prácticamente nula, medida como varianza RELATIVA  var(ventana)/media(ventana)^2
+            #      (adimensional: no depende de cuántas unidades visibles hay) y menor que es_tol_var.
+            # Requiere pseudo-verosimilitud en cada época (se calcula arriba si early_stopping=True).
+            if self.early_stopping:
+                if mejor_pl is None or pl > mejor_pl + self.es_min_delta * abs(mejor_pl):
+                    mejor_pl = pl            # mejora relevante: se reinicia la cuenta
+                    sin_mejora = 0
+                else:
+                    sin_mejora += 1
+                if sin_mejora >= self.es_patience and len(self.pl_history) >= self.es_window:
+                    ventana = np.asarray(self.pl_history[-self.es_window:], dtype=float)
+                    var_rel = float(np.var(ventana) / (np.mean(ventana) ** 2 + 1e-12))
+                    if var_rel < self.es_tol_var:
+                        self.parada_temprana_ = True
+                        print("[%s] Parada temprana en la iteración %d de %d: %d épocas sin mejora "
+                              "y varianza relativa de las últimas %d = %.2e < %.2e"
+                              % (type(self).__name__, iteration, self.n_iter, sin_mejora,
+                                 self.es_window, var_rel, self.es_tol_var))
+                        break
 
             # self.terminate()
         self.save_final()
@@ -658,15 +742,20 @@ class Padic_BernoulliRBM(BaseEstimator):
 
     # TODO add the terminate function based on updates
     def save_final(self):
-        np.savetxt('./results/updates.txt', self.updates, delimiter=',')
-        np.savetxt('./results/free_energy.txt', self.energy, delimiter=',')
+        # ORIGINAL: np.savetxt('./results/updates.txt', ...) / ('./results/free_energy.txt', ...)
+        # CAMBIO: carpeta configurable (results_dir) y se crea si no existe.
+        os.makedirs(self.results_dir, exist_ok=True)
+        np.savetxt(os.path.join(self.results_dir, 'updates.txt'), self.updates, delimiter=',')
+        np.savetxt(os.path.join(self.results_dir, 'free_energy.txt'), self.energy, delimiter=',')
 
     def save(self, epoch, is_best=False):
-        apath = './saved_models/'
+        # ORIGINAL: apath = './saved_models/'
+        apath = self.save_dir   # CAMBIO: carpeta configurable (por defecto la misma de antes)
         save_dirs = [apath]
         if is_best:
             save_dirs.append(os.path.join(apath, 'model_best'))
         for s in save_dirs:  # torch.save(model.state_dict(), PATH)
+            os.makedirs(s, exist_ok=True)   # CAMBIO: crear la carpeta si no existe (también model_best)
             np.savetxt(os.path.join(s, 'model_epoch{}_w.csv'.format(
                 epoch)), self.components_, delimiter=',')
             np.savetxt(os.path.join(s, 'model_epoch{}_a_visible.csv'.format(
@@ -675,6 +764,29 @@ class Padic_BernoulliRBM(BaseEstimator):
                 epoch)), self.intercept_hidden_, delimiter=',')
 
             #print('model saving success')
+
+    # ------------------------------------------------------------------
+    # CORRECCIONES DE FIDELIDAD AL PAPER (Zúñiga-Galindo et al., PTEP 2023)
+    # (a) soporte de w = bola p-ádica; (b) reflexión k -> -k (mod n) correcta.
+    # ------------------------------------------------------------------
+    def _soporte(self):
+        """Índices k in {0..n-1} donde w_k es libre: la bola p-ádica  p^N Z_p  en G_L = Z/p^L,
+        con L = log_p(n_components) y N = L - rad_supp, es decir
+            k = s * p^(L-rad_supp),   s = 0, ..., p^rad_supp - 1.
+        Tiene p^rad_supp elementos (el mismo nº de pesos libres de antes), es un
+        subgrupo de Z/p^L y, con --orden tree, local en el árbol:
+        |k|_p <= p^(-N) = los N primeros dígitos de k son 0."""
+        p = self.args.p
+        L = self.G_l
+        if not (0 <= self.rad_supp <= L):
+            raise ValueError(f"rad_supp={self.rad_supp} fuera de [0, {L}]")
+        return np.arange(p ** self.rad_supp, dtype=np.int64) * (p ** (L - self.rad_supp))
+
+    def _w_reflejado(self):
+        """Devuelve u con u[m] = w[(-m) mod n]  (reflexión en Z/n).
+        Con roll(u, t)[m] = u[m-t] = w[(t-m) mod n], se obtiene el peso
+        w_{t-m} de la condicional P(v_t=1|h) del paper (C10)."""
+        return np.roll(np.flip(self.components_), 1)
 
     def roll(self, V, k, axis=1):
         # this roll function  fullfiles the following functionality:

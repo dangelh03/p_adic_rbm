@@ -5,14 +5,29 @@ import matplotlib.pyplot as plt
 import random
 from PIL import Image
 import os
-from keras.datasets import mnist
+#from tensorflow.keras.datasets import mnist
+from torchvision.datasets import MNIST
   
 # imgs = imread_collection('./data/figure_incomplete/*.jpg')
 # print("Imported", len(imgs), "images")
 # imgs = [resize(x,(64,64), mode='constant', anti_aliasing=False) for x in imgs]
 # imgs = [1.0*(x>=0.5) for x in imgs]
 
-(train_X, train_y), (test_X, test_y) = mnist.load_data()  #train_x is an array of shape (60000,28,28)
+# ORIGINAL: (train_X, train_y), (test_X, test_y) = mnist.load_data()
+# CORRECCIÓN: `mnist` nunca se importaba (el import de keras está comentado arriba y solo se
+# importa MNIST de torchvision) -> NameError al ejecutar. Se carga con torchvision, igual que
+# en los demás scripts (main_PRBM_mnist_test.py, PRBM_Error.py, ...).
+dataset_train = MNIST(root='./data', train=True, download=True)
+dataset_test = MNIST(root='./data', train=False, download=True)
+train_X = dataset_train.data.numpy()      # array de forma (60000, 28, 28)
+train_y = dataset_train.targets.numpy()
+test_X = dataset_test.data.numpy()
+test_y = dataset_test.targets.numpy()
+
+# NUEVO: crear las carpetas que main_PRBM_mnist_test.py necesita (plt.imsave y la
+# escritura de imágenes completadas fallan si no existen).
+os.makedirs('./data/figure_incomplete', exist_ok=True)
+os.makedirs('./data/figure_completed', exist_ok=True)
 print('X_train: ' + str(train_X.shape))
 print('Y_train: ' + str(train_y.shape))
 print('X_test:  '  + str(test_X.shape))

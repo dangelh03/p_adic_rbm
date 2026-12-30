@@ -1,6 +1,9 @@
-from cmath import sqrt
-from math import floor
-from tkinter import N
+# ORIGINAL: from cmath import sqrt
+# ORIGINAL: from math import floor
+# ORIGINAL: from tkinter import N
+# CORRECCIÓN: los tres imports no se usan en este archivo (N se asigna como
+# variable local en cada función). `from tkinter import N` además falla en
+# instalaciones de Python sin tkinter.
 import numpy as np
 from skimage.transform import resize
 
@@ -75,8 +78,24 @@ class Image2V():
         self.p = args.p
         self.l = args.l
         self.G_l = pow(self.p,2*self.l)
-        # self._I = tree_index_gen(self.l,self.p)
-        self._I = tree_index_gen_classic(self.l,self.p)
+        # NUEVO: lado de la imagen cuadrada, N = p^l (antes solo se calculaba
+        # dentro de img_tree_array). MNIST se reescala a N x N: con p=3, l=3 -> 27x27.
+        self.N = pow(self.p, self.l)
+
+        #Revisar con detalle tree_index_gen
+
+        # ORIGINAL (había que comentar/descomentar a mano; si se dejaban las dos
+        # activas, la última asignación ganaba en silencio):
+        #self._I = tree_index_gen(self.l,self.p)
+        #self._I = tree_index_gen_classic(self.l,self.p)
+        # CAMBIO: el orden se elige con `args.orden` ('tree' o 'classic', ver
+        # option.py --orden). Si args no trae `orden` se usa 'classic' (= el
+        # comportamiento que estaba activo antes).
+        generadores = {'tree': tree_index_gen, 'classic': tree_index_gen_classic}
+        self.orden = getattr(args, 'orden', 'classic')
+        if self.orden not in generadores:
+            raise ValueError(f"orden desconocido: {self.orden!r}; usa 'tree' o 'classic'")
+        self._I = generadores[self.orden](self.l, self.p)
 
 
     def binaryToDecimal(self,val): 
@@ -115,7 +134,11 @@ class Image2V():
             imgs = [0.2989 * img[:,:,0] + 0.5870 * img[:,:,1] + 0.1140 * img[:,:,2] for img in imgs]
         N = pow(self.p,self.l)
         imgs = [resize(x,(N,N), mode='constant', anti_aliasing=True) for x in imgs]
-        imgs = [img/img.max() for img in imgs] 
+        # ORIGINAL: imgs = [img/img.max() for img in imgs]
+        # CAMBIO: si una imagen queda completamente en 0, img.max()=0 daba 0/0 = NaN
+        # con un warning (el resultado igual terminaba en 0 tras el umbral). Se evita
+        # la división y se deja la imagen en 0 explícitamente.
+        imgs = [img/img.max() if img.max() > 0 else img for img in imgs]
         # #update the data value to binary type.
         imgs = [1.0*(x>=0.3) for x in imgs]
         "Generate the p-adic tree for images of shape [N_imgs,M,N]"

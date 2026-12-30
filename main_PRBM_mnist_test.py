@@ -1,13 +1,20 @@
 import time
 import numpy as np
 from option import args
-from PRBM import Padic_BernoulliRBM
-from keras.datasets import mnist
+# ORIGINAL: from PRBM import Padic_BernoulliRBM   (siempre la versión original, lenta)
+# CAMBIO: se elige con --usar_prbm_original (por defecto PRBM_optimizado.py); ver prbm_selector.py.
+from prbm_selector import obtener_prbm, nombre_prbm   # NUEVO: elige PRBM.py u optimizada según --usar_prbm_original
+Padic_BernoulliRBM = obtener_prbm(args)
+#from keras.datasets import mnist
 from TreeGen import Image2V
+from modelos_io import cargar_modelo   # NUEVO: carga verificando orden/p/l (ver modelos_io.py)
 import matplotlib.pyplot as plt
 import os
 from TreeGen import Image2V
 from skimage.io import imread_collection, imshow
+
+from torchvision.datasets import MNIST
+import numpy as np
 
 
 n_iterations = args.n_iterations
@@ -19,7 +26,14 @@ image2v = Image2V(args)
 
 
 # train_x is an array of shape (60000,28,28)
-(train_X, train_y), (test_X, test_y) = mnist.load_data()
+# (train_X, train_y), (test_X, test_y) = mnist.load_data()
+dataset_train = MNIST(root='./data', train=True, download=True)
+dataset_test = MNIST(root='./data', train=False, download=True)
+train_X = dataset_train.data.numpy()
+train_y = dataset_train.targets.numpy()
+test_X = dataset_test.data.numpy()
+test_y = dataset_test.targets.numpy()
+
 print('X_train: ' + str(train_X.shape))
 print('Y_train: ' + str(train_y.shape))
 print('X_test:  ' + str(test_X.shape))
@@ -46,6 +60,8 @@ print('success: convert images to 1D tree_based arrays.')
 end0 = time.time()
 print("tree_array generation time: %.2fs" % (end0 - start))
 
+# NUEVO: rad_supp del modelo a cargar (--rad_eval; por defecto el máximo, 2l)
+k_eval = args.rad_eval if args.rad_eval is not None else args.rad_max
 rbm = Padic_BernoulliRBM(random_state=0,
                          verbose=True,
                          learning_rate=.01,
@@ -53,26 +69,28 @@ rbm = Padic_BernoulliRBM(random_state=0,
                          n_components=n_components,
                          h_components=h_components,
                          batch_size=50,
+                         rad_supp=k_eval,   # NUEVO (antes quedaba en el valor por defecto 0)
                          args=args)
 
 
-apath = './saved_models/'
-# epoch = 3000
-save_dirs = [apath]
-for s in save_dirs:  # torch.save(model.state_dict(), PATH)
-    rbm.components_ = np.loadtxt(os.path.join(
-        s, 'model_epoch{}_w.csv'.format(epoch)), delimiter=',')
-    rbm.intercept_visible_ = np.loadtxt(os.path.join(
-        s, 'model_epoch{}_a_visible.csv'.format(epoch)), delimiter=',')
-    rbm.intercept_hidden_ = np.loadtxt(os.path.join(
-        s, 'model_epoch{}_b_hidden.csv'.format(epoch)), delimiter=',')
+# ORIGINAL: cargaba ./saved_models/model_epoch{epoch}_{w,a_visible,b_hidden}.csv a mano,
+#           sin comprobar con qué orden de píxeles/p/l se entrenaron.
+# CAMBIO: cargar_modelo verifica que el modelo guardado coincide con args.orden, p, l,
+#         n_features, h_features y rad_supp; si no, lanza un error claro.
+cargar_modelo(rbm, args, k_eval)
 
 
 plt.figure(figsize=(8, 8))
 
 plt.subplot(1, 2, 1)
-plt.imshow(rbm.components_.reshape((27, 27)),
+# ORIGINAL: reshape((27, 27)) fijo (solo p=3, l=3)
+plt.imshow(rbm.components_.reshape((args.N, args.N)),
            cmap=plt.cm.gray_r, interpolation='nearest')
+
+#w = rbm.components_.reshape((27, 27))
+#w_norm = (w - w.min()) / (w.max() - w.min())  # Normaliza entre 0 y 1
+#plt.imshow(w_norm, cmap=plt.cm.gray, interpolation='nearest')
+
 plt.xticks(())
 plt.yticks(())
 # plt.suptitle('N components extracted by RBM', fontsize=16)
@@ -111,12 +129,14 @@ plt.suptitle('Reconstructed input images by Gibbs sampling', fontsize=16)
 plt.subplots_adjust(wspace=0.1, hspace=0.1)
 plt.show()
 
-z = np.random.random_sample((2, 729))
+# ORIGINAL: np.random.random_sample((2, 729))  (729 fijo)
+z = np.random.random_sample((2, args.n_features))
 # plot random noise
 plt.figure(figsize=(6, 6))
 for i, comp in enumerate(z):
     plt.subplot(1, 2, i + 1)
-    plt.imshow(comp.reshape((27, 27)), cmap=plt.cm.gray_r,
+    # ORIGINAL: comp.reshape((27, 27)) fijo
+    plt.imshow(comp.reshape((args.N, args.N)), cmap=plt.cm.gray_r,
                interpolation='nearest')
     plt.xticks(())
     plt.yticks(())
