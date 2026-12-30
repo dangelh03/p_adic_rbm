@@ -6,7 +6,7 @@ En la carpeta saved_models se encuentran los pesos y datos varios generados a pa
 
 La versión de python en la cual fue elaborado el presente proyecto es python 3.11.9.
 
-Si desea ver el documento resultante del proyecto del que surgen las presentes implementaciones o experimentos puede contactar al autor a los correos:
+Si desea ver el documento resultante del proyecto del que surgen las presentes implementaciones o experimentos puede contactar al autor en cualquiera de los correos:
 
 *   dangelh@unal.edu.co
 *   dangelh03@gmail.com
